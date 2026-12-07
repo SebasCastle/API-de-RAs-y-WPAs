@@ -152,3 +152,11 @@ WPAS_AWS_AUTO_SHUTDOWN=0
 6. `GET /api/sync/wpa/worker/logs` para ver BAT/JS.
 
 El loop del BAT: job → abre BlueZone Session 1 → espera COMPLETED/ERROR en Nest → **cierra BlueZone siempre** → siguiente job o idle 30s.
+
+
+## Logging y heartbeat
+
+- Cada request a `/wpa/*` queda en `logs/app-*.log` y en `audit_logs` (modulo `wpas`). Ver [docs/logging.md](../../docs/logging.md).
+- El polling del worker (`worker/heartbeat`, `jobs/pending`, `jobs/next`, `worker/status`) solo se guarda en BD si falla; configurable con `AUDIT_NOISY_PATHS`.
+- `wpa_worker_logs` se purga a los 60 dias (`LOG_RETENTION_DAYS`).
+- `worker/config.env` contiene credenciales reales y no se versiona: copiar `config.env.example` y completar en la maquina Windows.

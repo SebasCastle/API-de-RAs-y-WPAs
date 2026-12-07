@@ -154,7 +154,8 @@ var ForAppending = 8;
 var USERPROFILE = shell.ExpandEnvironmentStrings("%USERPROFILE%");
 var SCRIPTS_DIR = resolverCarpetaScripts();
 var CONFIG_PATH = SCRIPTS_DIR + "\\config.env";
-var LOG_PATH = SCRIPTS_DIR + "\\app.log";
+var LOG_DIR = SCRIPTS_DIR + "\\logs";
+var LOG_RETENCION_MS = 60 * 24 * 60 * 60 * 1000;
 var archivoPath = shell.ExpandEnvironmentStrings("%USERPROFILE%\\Downloads\\lista_reservaciones.txt");
 
 // El worker siempre pide las reservaciones al servidor Nest.
@@ -196,19 +197,90 @@ var ERROR_PROCESO = 7;
 var ERROR_SYNC = 8;
 var ERROR_CRITICO = 999;
 
+function sanitizarNombreArchivo(valor) {
+    var texto = String(valor || "WORKER");
+    var limpio = "";
+    var i = 0;
+    var caracter = "";
+
+    for (i = 0; i < texto.length; i++) {
+        caracter = texto.charAt(i);
+        if ((caracter >= "A" && caracter <= "Z") ||
+            (caracter >= "a" && caracter <= "z") ||
+            (caracter >= "0" && caracter <= "9") ||
+            caracter === "-" || caracter === "_") {
+            limpio += caracter;
+        } else {
+            limpio += "_";
+        }
+    }
+
+    return limpio || "WORKER";
+}
+
+function esArchivoLog(nombre) {
+    var texto = String(nombre || "").toLowerCase();
+    return texto.length >= 4 && texto.substring(texto.length - 4) === ".log";
+}
+
+function nombreLogMensual(fecha) {
+    return "Script_Bluezone_a_Web_" +
+        sanitizarNombreArchivo(WORKER_ID) + "_" +
+        fecha.getFullYear() + "-" +
+        pad2(fecha.getMonth() + 1) + ".log";
+}
+
+function rutaLogActual() {
+    var ahora = new Date();
+    return LOG_DIR + "\\" + nombreLogMensual(ahora);
+}
+
+function limpiarLogsAntiguos() {
+    var carpeta = null;
+    var archivos = null;
+    var archivo = null;
+    var modificado = null;
+    var ahora = new Date().getTime();
+
+    if (!fs.FolderExists(LOG_DIR)) {
+        return;
+    }
+
+    try {
+        carpeta = fs.GetFolder(LOG_DIR);
+        archivos = new Enumerator(carpeta.Files);
+        for (; !archivos.atEnd(); archivos.moveNext()) {
+            archivo = archivos.item();
+            if (!esArchivoLog(archivo.Name)) {
+                continue;
+            }
+            modificado = new Date(archivo.DateLastModified).getTime();
+            if (ahora - modificado > LOG_RETENCION_MS) {
+                try {
+                    archivo.Delete(true);
+                } catch (eBorrar) {
+                }
+            }
+        }
+    } catch (eLimpieza) {
+    }
+}
+
 // ================================================================
-// Logger - escribe en app.log (crea o agrega historial)
-// Uso: FileLogger.success("mensaje"), FileLogger.error("mensaje")
+// Logger local mensual: logs\Script_Bluezone_a_Web_<PC>_YYYY-MM.log
+// Conserva 60 dias y borra los .log mas antiguos de esa carpeta.
 // ================================================================
 
 var FileLogger = {
-    rutaLog: LOG_PATH,
+    rutaLog: "",
     fso: null,
 
     init: function () {
         this.fso = fs;
-        this.rutaLog = LOG_PATH;
         asegurarCarpeta(SCRIPTS_DIR);
+        asegurarCarpeta(LOG_DIR);
+        limpiarLogsAntiguos();
+        this.rutaLog = rutaLogActual();
         aplicarConfigRed();
     },
 
@@ -265,6 +337,8 @@ var FileLogger = {
             if (this.fso == null) {
                 this.fso = fs;
             }
+            asegurarCarpeta(LOG_DIR);
+            this.rutaLog = rutaLogActual();
             linea = this.timestamp() + " [" + nivel + "] " + mensaje;
             if (this.fso.FileExists(this.rutaLog)) {
                 archivo = this.fso.OpenTextFile(this.rutaLog, ForAppending, true);

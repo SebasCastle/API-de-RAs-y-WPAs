@@ -1,7 +1,14 @@
 import { AxiosInstance } from "axios";
+import { ConfigService } from "@nestjs/config";
 import { AuthService } from "./auth.service";
 import { SessionService } from "./session.service";
 import { WandCredentialStore } from "./wand-credential-store.service";
+
+/** ConfigService falso con el endpoint de inicio requerido por AuthService. */
+const fakeConfig = {
+  get: (key: string) =>
+    key === "WAND_ENDPOINT_INICIO" ? "/wand/wandui/app/wand/checkout" : undefined,
+} as unknown as ConfigService;
 
 describe("AuthService", () => {
   it("shares one in-flight login between concurrent callers", async () => {
@@ -30,6 +37,7 @@ describe("AuthService", () => {
       getAgentId: jest.fn(() => null),
       clear: jest.fn(),
       getClient: jest.fn(() => client),
+      getBaseUrl: jest.fn(() => "https://wand-avis.prod.avisbudget.com"),
       getStation: jest.fn(() => "QU4"),
       setAgentId: jest.fn(),
       markLoggedIn,
@@ -41,7 +49,7 @@ describe("AuthService", () => {
         lastPasswordChangedAt: null,
       })),
     } as unknown as WandCredentialStore;
-    const auth = new AuthService(session, credentialStore);
+    const auth = new AuthService(session, credentialStore, fakeConfig);
 
     const first = auth.login();
     const second = auth.login();
@@ -98,6 +106,7 @@ describe("AuthService", () => {
       getAgentId: jest.fn(() => null),
       clear: jest.fn(),
       getClient: jest.fn(() => client),
+      getBaseUrl: jest.fn(() => "https://wand-avis.prod.avisbudget.com"),
       getStation: jest.fn(() => "QU4"),
       setAgentId: jest.fn(),
       markLoggedIn,
@@ -109,7 +118,7 @@ describe("AuthService", () => {
         lastPasswordChangedAt: null,
       })),
     } as unknown as WandCredentialStore;
-    const auth = new AuthService(session, credentialStore);
+    const auth = new AuthService(session, credentialStore, fakeConfig);
 
     const result = await auth.login();
 

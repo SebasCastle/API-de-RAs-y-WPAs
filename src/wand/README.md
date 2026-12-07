@@ -2,13 +2,11 @@
 
 Prefijo global: **`/api/sync`**. Base: `http://localhost:3000/api/sync`.
 
-WAND es el sistema web de Avis para **Rental Agreements (RA)**. Este modulo inicia sesion, rota la contraseña cuando toca, consulta un RA remoto y lo cachea en MySQL (`wand_ras`).
-
-No extrae WPAs. Para WPAs usa el modulo [WPAS](../wpas/README.md).
+WAND es el sistema web de Avis para. Este modulo inicia sesion, rota la contraseña cuando toca, consulta un RA remoto y lo cachea en MySQL (`wand_ras`).
 
 ## Que es un RA
 
-Un **RA** (rental agreement) es el contrato de renta. Se consulta por numero de RA (`raNum`). Puede incluir `resNum` (reservacion), cargos, coberturas (LDW, PAI, PEP, ALI) y totales QV.
+Un **RA** es el contrato de renta. Se consulta por numero de RA (`raNum`). Puede incluir `resNum` (reservacion), cargos, coberturas (LDW, PAI, PEP, ALI) y totales QV.
 
 La entidad `WandRA` (`wand_ras`) guarda una copia local la primera vez que se consulta ese RA. Consultas siguientes al mismo numero no duplican la fila.
 
@@ -57,3 +55,9 @@ DELETE http://localhost:3000/api/sync/wand/123456789
 | Clave | Numero de RA | Numero de reservacion |
 | Resultado | Detalle de renta + cache `wand_ras` | Codigo WPA por reservacion |
 | Worker Windows | No | BAT + JS BlueZone |
+
+
+## Auditoria
+
+Los endpoints `/wand/*` se auditan (modulo `wand`) en `logs/*.log` y `audit_logs` con retencion de 60 dias.
+Passwords y cookies nunca se guardan: los campos sensibles se reemplazan por `***`. Ver [docs/logging.md](../../docs/logging.md).

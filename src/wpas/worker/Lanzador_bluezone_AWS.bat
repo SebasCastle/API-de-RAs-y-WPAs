@@ -1,6 +1,19 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 
+@REM  echo ==========================================
+@REM  echo ESPERANDO MYSQL Y WPAS
+@REM  echo ==========================================
+
+@REM  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\WPAS\worker\EsperarServicios.ps1"
+
+@REM  if errorlevel 1 (
+@REM      echo ERROR: MySQL o WPAS no estan disponibles.
+@REM      exit /b 1
+@REM  )
+
+@REM  echo Servicios disponibles. Iniciando BlueZone...
+
 REM ========================================================
 REM WORKER - NEST + BLUEZONE WEB-TO-HOST (VERSION BLINDADA)
 REM ========================================================
@@ -11,7 +24,8 @@ REM TEST_VERSION=1 (Pruebas: No avisa a Nest para apagar la instancia)
 REM TEST_VERSION=0 (Produccion: Envia aviso a Nest para apagar)
 set "TEST_VERSION=0" 
 
-if not defined WPAS_API_BASE set "WPAS_API_BASE=https://personal-pittsburgh-idle-growth.trycloudflare.com/api/sync"
+@REM  Cambiar por la ruta de la API si se desea usar un entorno distinto a Nest
+if not defined WPAS_API_BASE set "WPAS_API_BASE=http://localhost:3000/api/sync"
 
 REM --- RUTAS Y ARCHIVOS ---
 @REM  set "RUTA_BZ_EXE=%USERPROFILE%\AppData\Local\Temp\BlueZone\7.1"
@@ -32,7 +46,25 @@ set "URL_ENV=%WPAS_API_BASE%/wpa/worker/resources/config.env"
 set "URL_LOG=%WPAS_API_BASE%/wpa/worker/logs"
 set "URL_HEARTBEAT=%WPAS_API_BASE%/wpa/worker/heartbeat"
 
-set "LOG_FILE=%~dp0Lanzador_Bluezone.log"
+REM ========================================================
+REM ROTACION DE LOGS LOCALES (Mantiene solo los ultimos 60 dias)
+REM ========================================================
+REM 1. Obtener el Año y Mes actual (Ej. 2026-09)
+for /f %%A in ('powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM'"') do set "MES_ACTUAL=%%A"
+
+REM 2. Nombrar el archivo en la misma ruta del .bat (%~dp0)
+set "LOG_FILE=%~dp0Lanzador_Bluezone_%WORKER_ID%_%MES_ACTUAL%.log"
+
+REM 3. Buscar y eliminar logs viejos en esta misma carpeta
+powershell -NoProfile -Command "Get-ChildItem -Path '%~dp0' -Filter 'Lanzador_Bluezone_%WORKER_ID%_*.log' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-60) } | Remove-Item -Force -ErrorAction SilentlyContinue"
+set "TERMINAL_ZMD=INTL-mod2(A)-LAC-v1PTLS.zmd"
+set "TERMINAL_ID=DWT0HB2E"
+
+set "IDLE_TIMEOUT=30"
+set "JS_WAIT_TIMEOUT=900" 
+set "MAX_RESTARTS=3"
+set "POLL_SECONDS=5"
+set "TIMEOUT_STARTUP=30"
 
 REM Variables de Sesion de BlueZone
 set "TERMINAL_ZMD=INTL-mod2(A)-LAC-v1PTLS.zmd"

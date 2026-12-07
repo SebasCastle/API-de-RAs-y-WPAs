@@ -2,612 +2,444 @@
 setlocal EnableExtensions EnableDelayedExpansion
 
 REM ========================================================
-REM WPAS WORKER - NEST + BLUEZONE WEB-TO-HOST
-REM ========================================================
-REM
-REM 1. Verificar archivos; si faltan, descargarlos de Nest.
-REM 2. Cerrar cualquier BlueZone activo.
-REM 3. Si hay job: iniciar BlueZone, esperar al JS, cerrar BlueZone.
-REM 4. Si hay otro job, repetir el ciclo.
-REM 5. Si no hay job, esperar 30s. Si sigue sin peticion:
-REM    informar "apagando instancia" (en pruebas NO se apaga nada).
-REM 6. BlueZone se cierra SIEMPRE: error, exito o nuevo ciclo.
+REM WORKER - NEST + BLUEZONE WEB-TO-HOST (VERSION BLINDADA)
 REM ========================================================
 
-set "RUTA_ORIGEN=%~dp0"
-set "RUTA_BZ_EXE=%USERPROFILE%\AppData\Local\Temp\BlueZone\7.1"
-
-set "TERMINAL_ZMD=INTL-mod2(A)-LAC-v1PTLS.zmd"
-set "TERMINAL_ID=DWT0HB2E"
+REM --- CONFIGURACION GENERAL ---
 set "WORKER_ID=%COMPUTERNAME%"
+REM TEST_VERSION=1 (Pruebas: No avisa a Nest para apagar la instancia)
+REM TEST_VERSION=0 (Produccion: Envia aviso a Nest para apagar)
+set "TEST_VERSION=0" 
 
+@REM  Cambiar por la ruta de la API si se desea usar un entorno distinto a Nest
 if not defined WPAS_API_BASE set "WPAS_API_BASE=http://localhost:3000/api/sync"
 
-set "URL_PENDING=%WPAS_API_BASE%/wpa/worker/jobs/pending"
-set "URL_STATUS=%WPAS_API_BASE%/wpa/worker/status"
-set "URL_HEARTBEAT=%WPAS_API_BASE%/wpa/worker/heartbeat"
-set "URL_LOG=%WPAS_API_BASE%/wpa/worker/logs"
-set "URL_FAILURE=%WPAS_API_BASE%/wpa/worker/failure"
-set "URL_SHUTDOWN=%WPAS_API_BASE%/wpa/worker/shutdown"
-set "URL_SCRIPT=%WPAS_API_BASE%/wpa/worker/resources/script.js"
-set "URL_BZLP=%WPAS_API_BASE%/wpa/worker/resources/bzw2h.bzlp"
-set "URL_BAT=%WPAS_API_BASE%/wpa/worker/resources/Lanzador_Bluezone.bat"
+REM --- RUTAS Y ARCHIVOS ---
+@REM  set "RUTA_BZ_EXE=%USERPROFILE%\AppData\Local\Temp\BlueZone\7.1"
+REM Ruta universal del archivo bzlp
+set "BZLP_FILE=D:\Downloads\bzw2h.bzlp"
 
+REM Ruta universal de Scripts
 set "RUTA_SCRIPTS=%USERPROFILE%\OneDrive\Documentos\BlueZone\Scripts"
-if not exist "%RUTA_SCRIPTS%" set "RUTA_SCRIPTS=%USERPROFILE%\OneDrive\Documents\BlueZone\Scripts"
+if not exist "%RUTA_SCRIPTS%" set "RUTA_SCRIPTS=%USERPROFILE%\Documentos\BlueZone\Scripts"
 if not exist "%RUTA_SCRIPTS%" set "RUTA_SCRIPTS=%USERPROFILE%\Documents\BlueZone\Scripts"
 
-set "SCRIPT_NAME=Script_Bluezone_a_Web (server)_AWS.js"
-set "BZLP_NAME=bzw2h.bzlp"
+REM URLs de la API
+set "URL_PENDING=%WPAS_API_BASE%/wpa/worker/jobs/pending"
+set "URL_STATUS=%WPAS_API_BASE%/wpa/worker/status"
+set "URL_SHUTDOWN=%WPAS_API_BASE%/wpa/worker/shutdown"
+set "URL_SCRIPT=%WPAS_API_BASE%/wpa/worker/resources/script.js"
+set "URL_ENV=%WPAS_API_BASE%/wpa/worker/resources/config.env"
+set "URL_LOG=%WPAS_API_BASE%/wpa/worker/logs"
+set "URL_HEARTBEAT=%WPAS_API_BASE%/wpa/worker/heartbeat"
 
-set "STEP_WAIT=2"
-set "IDLE_TIMEOUT_SECONDS=30"
-set "TIMEOUT_SESSION_MANAGER=30"
-set "TIMEOUT_BLUEZONE=30"
-set "SCRIPT_WAIT_TIMEOUT=300"
-set "STATUS_FAIL_MAX=3"
-set "CLOSE_RETRIES=3"
+REM ========================================================
+REM ROTACION DE LOGS LOCALES (Mantiene solo los ultimos 60 dias)
+REM ========================================================
+REM 1. Obtener el Año y Mes actual (Ej. 2026-09)
+for /f %%A in ('powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM'"') do set "MES_ACTUAL=%%A"
+
+REM 2. Nombrar el archivo en la misma ruta del .bat (%~dp0)
+set "LOG_FILE=%~dp0Lanzador_Bluezone_%WORKER_ID%_%MES_ACTUAL%.log"
+
+REM 3. Buscar y eliminar logs viejos en esta misma carpeta
+powershell -NoProfile -Command "Get-ChildItem -Path '%~dp0' -Filter 'Lanzador_Bluezone_%WORKER_ID%_*.log' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-60) } | Remove-Item -Force -ErrorAction SilentlyContinue"
+set "TERMINAL_ZMD=INTL-mod2(A)-LAC-v1PTLS.zmd"
+set "TERMINAL_ID=DWT0HB2E"
+
+set "IDLE_TIMEOUT=30"
+set "JS_WAIT_TIMEOUT=900" 
+set "MAX_RESTARTS=3"
 set "POLL_SECONDS=5"
+set "TIMEOUT_STARTUP=30"
 
-REM 0 = pruebas locales: avisa apagado pero NO apaga ni termina el worker
-REM 1 = AWS: avisa a Nest y termina el BAT
-set "AWS_AUTO_SHUTDOWN=1"
+REM Variables de Sesion de BlueZone
+set "TERMINAL_ZMD=INTL-mod2(A)-LAC-v1PTLS.zmd"
+set "TERMINAL_ID=DWT0HB2E"
 
-set "LOG_FILE=%RUTA_ORIGEN%Lanzador_Bluezone.log.txt"
+REM Tiempos de espera (en segundos)
+set "IDLE_TIMEOUT=30"
+set "JS_WAIT_TIMEOUT=900" 
+set "MAX_RESTARTS=3"
+set "POLL_SECONDS=5"
+set "TIMEOUT_STARTUP=30"
 
-call :log INFO "=================================================="
-call :log INFO "INICIANDO WORKER BLUEZONE"
-call :log INFO "Worker ID: %WORKER_ID%"
-call :log INFO "Backend: %WPAS_API_BASE%"
-call :log INFO "AWS_AUTO_SHUTDOWN=%AWS_AUTO_SHUTDOWN%"
-call :log INFO "=================================================="
-call :wait_step
+call :LOG INFO "========================================="
+call :LOG INFO "Iniciando Worker ID: %WORKER_ID%"
 
-where curl >nul 2>&1
-if errorlevel 1 (
-    call :fatal "No se encontro curl. No se puede hablar con Nest ni descargar recursos."
-)
-
-where powershell >nul 2>&1
-if errorlevel 1 (
-    call :fatal "No se encontro PowerShell. No se pueden detectar procesos exclusivos de BlueZone."
-)
-
-if not exist "%RUTA_BZ_EXE%\BZMD.PRO" (
-    call :fatal "No se encontro BZMD.PRO: %RUTA_BZ_EXE%\BZMD.PRO"
-)
-call :log SUCCESS "BZMD.PRO encontrado."
-call :wait_step
-
-call :ensure_files
-if errorlevel 1 goto WORKER_FATAL
-
-call :heartbeat "ONLINE"
-call :wait_step
-
-call :log INFO "Cerrando BlueZone si quedo alguna instancia activa."
-call :ensure_bluezone_closed
-if errorlevel 1 (
-    call :report_failure "No se pudo dejar BlueZone cerrado al iniciar." "ensure_bluezone_closed"
-    goto WORKER_FATAL
-)
-
-goto WORKER_LOOP
-
+REM Limpieza inicial forzosa de procesos fantasma
+taskkill /IM "findstr.exe" /F /T >nul 2>&1
 
 REM ========================================================
-REM LOOP PRINCIPAL
+REM 1. VERIFICACION INICIAL
 REM ========================================================
+call :CLOSE_BLUEZONE
 
+REM Validar archivo bzlp (Ya no se pide BZMD.PRO al inicio)
+if not exist "%BZLP_FILE%" goto :ERROR_BZLP
+goto :VERIFY_SCRIPTS
+
+:ERROR_BZLP
+call :LOG ERROR "El archivo no existe localmente en %BZLP_FILE%"
+goto :TRIGGER_ERROR
+
+:VERIFY_SCRIPTS
+REM Crear carpeta de scripts
+if not exist "%RUTA_SCRIPTS%" mkdir "%RUTA_SCRIPTS%"
+
+REM Verificar JS y ENV localmente
+call :ENSURE_FILE "%RUTA_SCRIPTS%\Script_Bluezone_a_Web (server)_AWS.js" "%URL_SCRIPT%"
+if errorlevel 1 goto :TRIGGER_ERROR
+
+call :ENSURE_FILE "%RUTA_SCRIPTS%\config.env" "%URL_ENV%"
+if errorlevel 1 goto :TRIGGER_ERROR
+
+call :LOG INFO "Todos los archivos verificados correctamente."
+call :HEARTBEAT "ONLINE"
+
+REM ========================================================
+REM 2. CICLO PRINCIPAL (Busqueda de Jobs)
+REM ========================================================
 :WORKER_LOOP
 
-call :ensure_bluezone_closed
-if errorlevel 1 (
-    call :report_failure "BlueZone activo no se pudo cerrar antes del ciclo." "ensure_bluezone_closed"
-    goto WORKER_FATAL
-)
+call :LOG INFO "Consultando jobs pendientes en Nest..."
+call :CHECK_PENDING
+if "%PENDING_ERROR%"=="1" goto :TRIGGER_ERROR
+if "%HAS_JOB%"=="1" goto :PROCESS_JOB
 
-call :log INFO "Consultando jobs pendientes en Nest."
-call :check_pending
-if /I "!PENDING!"=="ERROR" (
-    call :report_failure "No se pudo consultar jobs pendientes." "check_pending"
-    goto WORKER_FATAL
-)
+REM Si no hay job inicialmente, pasa al temporizador
+call :LOG INFO "No hay jobs. Esperando %IDLE_TIMEOUT% segundos..."
+call :HEARTBEAT "IDLE"
+timeout /t %IDLE_TIMEOUT% /nobreak >nul
 
-if /I "!PENDING!"=="1" goto HAVE_JOB
+REM Revisar por segunda vez tras acabar el tiempo
+call :CHECK_PENDING
+if "%PENDING_ERROR%"=="1" goto :TRIGGER_ERROR
+if "%HAS_JOB%"=="1" goto :PROCESS_JOB
 
-call :log INFO "No hay jobs pendientes. Esperando %IDLE_TIMEOUT_SECONDS% segundos por una peticion nueva."
-call :heartbeat "IDLE"
-timeout /t %IDLE_TIMEOUT_SECONDS% /nobreak >nul
+REM ========================================================
+REM APAGADO POR INACTIVIDAD
+REM ========================================================
+call :LOG INFO "No se recibio algun trabajo. Finalizando Worker..."
+call :CLOSE_BLUEZONE
 
-call :check_pending
-if /I "!PENDING!"=="ERROR" (
-    call :report_failure "No se pudo consultar jobs pendientes despues de la espera." "check_pending"
-    goto WORKER_FATAL
-)
+if "%TEST_VERSION%"=="1" goto :SKIP_SHUTDOWN_IDLE
 
-if /I "!PENDING!"=="1" (
-    call :log INFO "Llego un job durante la espera. Se inicia el ciclo."
-    goto HAVE_JOB
-)
+call :LOG INFO "Enviando aviso a Nest para apagar la instancia (Inactividad)..."
+curl -s -S -X POST "%URL_SHUTDOWN%" -H "Content-Type: application/json" --data-binary "{\"workerId\":\"%WORKER_ID%\",\"reason\":\"IDLE_TIMEOUT\"}" >nul 2>&1
+goto :DO_EXIT
 
-call :log INFO "No se recibio una peticion nueva. Apagando instancia (prueba: no se apaga nada)."
-call :request_shutdown
+:SKIP_SHUTDOWN_IDLE
+call :LOG INFO "Version de prueba activa: NO se envia el aviso de apagado de instancia."
 
-if "%AWS_AUTO_SHUTDOWN%"=="1" goto WORKER_END
-
-call :log INFO "AWS_AUTO_SHUTDOWN=0. El worker sigue en espera para pruebas locales."
-goto WORKER_LOOP
-
-
-:HAVE_JOB
-
-call :log SUCCESS "Hay jobs pendientes. Iniciando BlueZone."
-call :heartbeat "STARTING"
-call :wait_step
-
-call :ensure_bluezone_closed
-if errorlevel 1 (
-    call :report_failure "No se pudo cerrar BlueZone antes de iniciar el job." "ensure_bluezone_closed"
-    goto WORKER_FATAL
-)
-
-call :start_bluezone
-if errorlevel 1 (
-    call :report_failure "No fue posible iniciar BlueZone." "start_bluezone"
-    goto WORKER_FATAL
-)
-
-call :heartbeat "RUNNING"
-call :wait_script_finished
-if errorlevel 1 (
-    call :report_failure "El JS no termino el job correctamente." "wait_script_finished"
-    goto BLUEZONE_ERROR
-)
-
-call :log SUCCESS "El JS termino el job. Nest reporta COMPLETED."
-call :heartbeat "COMPLETED"
-
-call :log INFO "Cerrando BlueZone al terminar el job."
-call :close_bluezone
-if errorlevel 1 (
-    call :report_failure "BlueZone no pudo cerrarse despues del job." "close_bluezone"
-    goto WORKER_FATAL
-)
-
-call :heartbeat "IDLE"
-call :log SUCCESS "Ciclo de job completado. Se revisa si hay otro job."
-goto WORKER_LOOP
+:DO_EXIT
+call :LOG INFO "Cerrando consola de forma definitiva para evitar reinicios..."
+timeout /t 3 /nobreak >nul
+exit
 
 
 REM ========================================================
-REM ARCHIVOS: locales o descarga desde Nest
+REM 3. PROCESAMIENTO DEL JOB
 REM ========================================================
+:PROCESS_JOB
+call :LOG INFO "Job encontrado. Iniciando secuencia de BlueZone..."
+call :HEARTBEAT "STARTING"
+call :CLOSE_BLUEZONE
 
-:ensure_files
+call :START_BLUEZONE
+if errorlevel 1 goto :ERROR_START_BZ
+goto :CONTINUE_JOB
 
-if not exist "%RUTA_SCRIPTS%" (
-    call :log INFO "Creando carpeta de Scripts: %RUTA_SCRIPTS%"
-    mkdir "%RUTA_SCRIPTS%" >nul 2>&1
-)
-if not exist "%RUTA_SCRIPTS%" (
-    call :log ERROR "No se pudo crear la carpeta de Scripts."
-    exit /b 1
-)
+:ERROR_START_BZ
+call :LOG ERROR "No se pudo iniciar BlueZone correctamente."
+goto :TRIGGER_ERROR
 
-call :ensure_file "%RUTA_ORIGEN%%SCRIPT_NAME%" "%URL_SCRIPT%" "script BlueZone"
-if errorlevel 1 exit /b 1
+:CONTINUE_JOB
+call :LOG INFO "Dando 10 segundos para que el JS inicie correctamente..."
+timeout /t 10 /nobreak >nul
 
-copy /Y "%RUTA_ORIGEN%%SCRIPT_NAME%" "%RUTA_SCRIPTS%\%SCRIPT_NAME%" >nul
-if errorlevel 1 (
-    call :log ERROR "No se pudo copiar el script a %RUTA_SCRIPTS%"
-    exit /b 1
-)
-call :log SUCCESS "Script listo en %RUTA_SCRIPTS%\%SCRIPT_NAME%"
-call :wait_step
+call :LOG INFO "Supervisando ejecucion del script JS..."
+call :WAIT_FOR_JS
+if errorlevel 1 goto :TRIGGER_ERROR
 
-set "BZLP_FILE="D:\Downloads\%BZLP_NAME%
-if exist "%RUTA_ORIGEN%%BZLP_NAME%" set "BZLP_FILE=%RUTA_ORIGEN%%BZLP_NAME%"
-if not defined BZLP_FILE if exist "D:\Downloads\%BZLP_NAME%" (
-    copy /Y "D:\Downloads\%BZLP_NAME%" "%RUTA_ORIGEN%%BZLP_NAME%" >nul
-    set "BZLP_FILE=%RUTA_ORIGEN%%BZLP_NAME%"
-    call :log INFO "bzw2h.bzlp copiado desde D:\Downloads."
-)
-if not defined BZLP_FILE (
-    call :ensure_file "%RUTA_ORIGEN%%BZLP_NAME%" "%URL_BZLP%" "bzw2h.bzlp"
-    if errorlevel 1 (
-        call :log ERROR "No se encontro bzw2h.bzlp local ni en Nest."
-        exit /b 1
-    )
-    set "BZLP_FILE=%RUTA_ORIGEN%%BZLP_NAME%"
-)
-if not exist "%BZLP_FILE%" (
-    call :log ERROR "bzw2h.bzlp no existe: %BZLP_FILE%"
-    exit /b 1
-)
-call :log SUCCESS "bzw2h.bzlp listo: %BZLP_FILE%"
-call :wait_step
+call :LOG INFO "El worker JS finalizo el trabajo correctamente. Cerrando procesos..."
+call :HEARTBEAT "COMPLETED"
+call :CLOSE_BLUEZONE
 
-if exist "%RUTA_ORIGEN%config\config.env" (
-    copy /Y "%RUTA_ORIGEN%config\config.env" "%RUTA_SCRIPTS%\config.env" >nul
-    if errorlevel 1 (
-        call :log ERROR "No se pudo copiar config.env."
-        exit /b 1
-    )
-    call :log SUCCESS "config.env copiado a Scripts."
-) else (
-    call :log INFO "No hay config.env junto al BAT. El JS usara el de Scripts si existe."
-)
-call :wait_step
-exit /b 0
-
-
-:ensure_file
-
-set "DEST_FILE=%~1"
-set "SRC_URL=%~2"
-set "FILE_LABEL=%~3"
-
-if exist "%DEST_FILE%" (
-    call :log INFO "%FILE_LABEL% encontrado localmente."
-    exit /b 0
-)
-
-call :log INFO "%FILE_LABEL% no esta local. Descargando desde Nest: %SRC_URL%"
-curl -f -s -L -o "%DEST_FILE%" "%SRC_URL%"
-if errorlevel 1 (
-    call :log ERROR "Fallo la descarga de %FILE_LABEL%."
-    if exist "%DEST_FILE%" del /Q "%DEST_FILE%" >nul 2>&1
-    exit /b 1
-)
-if not exist "%DEST_FILE%" (
-    call :log ERROR "La descarga de %FILE_LABEL% no dejo archivo."
-    exit /b 1
-)
-call :log SUCCESS "%FILE_LABEL% actualizado desde Nest."
-exit /b 0
+call :LOG INFO "Limpieza de BlueZone completada. Reiniciando ciclo de busqueda..."
+timeout /t 3 /nobreak >nul
+goto :WORKER_LOOP
 
 
 REM ========================================================
-REM INICIAR BLUEZONE
+REM FUNCIONES DE APOYO
 REM ========================================================
 
-:start_bluezone
-
-call :log INFO "=================================================="
-call :log INFO "INICIANDO BLUEZONE WEB-TO-HOST"
-call :log INFO "Perfil: %TERMINAL_ZMD%"
-call :log INFO "ID: %TERMINAL_ID%"
-call :log INFO "=================================================="
-call :wait_step
-
-call :log INFO "Ejecutando bzw2h.bzlp"
-echo [PASO] "%BZLP_FILE%"
-
-start "" "%BZLP_FILE%"
-
-call :log INFO "Solicitud de apertura de bzw2h.bzlp enviada."
-call :wait_step
-
-call :log INFO "Esperando BlueZone Session Manager (bzsm.exe)."
-set /a CONTADOR=0
-
-:WAIT_SESSION_MANAGER
-call :is_process_running "bzsm.exe"
-if not errorlevel 1 (
-    call :log SUCCESS "BlueZone Session Manager detectado."
-    call :wait_step
-    goto START_SESSION
-)
-set /a CONTADOR+=1
-if !CONTADOR! GEQ %TIMEOUT_SESSION_MANAGER% (
-    call :log ERROR "Timeout esperando BlueZone Session Manager."
-    exit /b 1
-)
-echo Esperando Session Manager... !CONTADOR!/%TIMEOUT_SESSION_MANAGER%
-timeout /t 1 /nobreak >nul
-goto WAIT_SESSION_MANAGER
-
-:START_SESSION
-call :log INFO "Iniciando Session 1."
-echo [PASO] "%RUTA_BZ_EXE%\BZMD.PRO" /f"%TERMINAL_ZMD%" /L"%TERMINAL_ID%" /ez3270D /u2 /@
-call :wait_step
-
-start "" /D "%RUTA_BZ_EXE%" "%RUTA_BZ_EXE%\BZMD.PRO" ^
-    /f"%TERMINAL_ZMD%" ^
-    /L"%TERMINAL_ID%" ^
-    /ez3270D ^
-    /u2 ^
-    /@
-
-if errorlevel 1 (
-    call :log ERROR "No se pudo ejecutar Session 1 / BZMD.PRO."
-    exit /b 1
-)
-call :log SUCCESS "Comando Session 1 ejecutado."
-call :wait_step
-
-call :log INFO "Esperando BZMD.PRO."
-set /a CONTADOR=0
-
-:WAIT_BLUEZONE
-call :is_process_running "BZMD.PRO"
-if not errorlevel 1 (
-    call :log SUCCESS "BZMD.PRO detectado."
-    call :wait_step
-    goto BLUEZONE_READY
-)
-set /a CONTADOR+=1
-if !CONTADOR! GEQ %TIMEOUT_BLUEZONE% (
-    call :log ERROR "Timeout esperando BZMD.PRO."
-    exit /b 1
-)
-echo Esperando BZMD.PRO... !CONTADOR!/%TIMEOUT_BLUEZONE%
-timeout /t 1 /nobreak >nul
-goto WAIT_BLUEZONE
-
-:BLUEZONE_READY
-echo.
-echo ========================================================
-echo        BLUEZONE INICIADO CORRECTAMENTE
-echo Session Manager : OK
-echo Session 1       : OK
-echo BZMD.PRO        : OK
-echo ========================================================
-echo.
-call :log SUCCESS "BLUEZONE INICIADO CORRECTAMENTE."
-call :wait_step
-exit /b 0
+:LOG
+set "LVL=%~1"
+set "MSG=%~2"
+set "LOG_TIMESTAMP=%DATE% %TIME%"
+echo [%LOG_TIMESTAMP%] [%LVL%] %MSG%
+>>"%LOG_FILE%" echo [%LOG_TIMESTAMP%] [%LVL%] %MSG%
+curl -s -S -X POST "%URL_LOG%" -H "Content-Type: application/json" --data-binary "{\"source\":\"Lanzador_Bluezone.bat\",\"level\":\"%LVL%\",\"message\":\"[%LOG_TIMESTAMP%] %MSG%\",\"workerId\":\"%WORKER_ID%\",\"host\":\"%COMPUTERNAME%\"}" >nul 2>&1
+goto :EOF
 
 
-REM ========================================================
-REM ESPERAR AL JS
-REM ========================================================
+:HEARTBEAT
+set "HEARTBEAT_STATUS=%~1"
+curl -s -S -X POST "%URL_HEARTBEAT%" -H "Content-Type: application/json" --data-binary "{\"workerId\":\"%WORKER_ID%\",\"status\":\"%HEARTBEAT_STATUS%\"}" >nul 2>&1
+if errorlevel 1 goto :HEARTBEAT_ERROR
+call :LOG INFO "Heartbeat enviado: %HEARTBEAT_STATUS%"
+goto :EOF
 
-:wait_script_finished
-
-call :log INFO "Esperando que el JS termine el job en Nest (COMPLETED / ERROR)."
-set /a WAITED=0
-set /a STATUS_FAILS=0
-
-:WAIT_SCRIPT_STATUS
-set "STATUS="
-for /f "usebackq delims=" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $r=Invoke-RestMethod -Uri '%URL_STATUS%?workerId=%WORKER_ID%' -Method Get; if ($null -eq $r.status) { 'UNKNOWN' } else { $r.status } } catch { exit 1 }"`) do (
-    set "STATUS=%%A"
-)
-
-if not defined STATUS (
-    set /a STATUS_FAILS+=1
-    call :log ERROR "No se pudo consultar estado en Nest. Intento !STATUS_FAILS!/%STATUS_FAIL_MAX%"
-    if !STATUS_FAILS! GEQ %STATUS_FAIL_MAX% (
-        call :log ERROR "Se agotaron los reintentos consultando el estado del JS."
-        exit /b 1
-    )
-    timeout /t %POLL_SECONDS% /nobreak >nul
-    goto WAIT_SCRIPT_STATUS
-)
-
-set /a STATUS_FAILS=0
-
-if /I "!STATUS!"=="COMPLETED" (
-    call :log SUCCESS "Nest reporta COMPLETED. El JS termino el job."
-    call :wait_step
-    exit /b 0
-)
-
-if /I "!STATUS!"=="ERROR" (
-    call :log ERROR "Nest reporta ERROR. El JS termino el job con fallo."
-    call :wait_step
-    exit /b 1
-)
-
-set /a WAITED+=%POLL_SECONDS%
-echo [INFO] JS en proceso. Estado=!STATUS! Tiempo=!WAITED!/%SCRIPT_WAIT_TIMEOUT%s
-if !WAITED! GEQ %SCRIPT_WAIT_TIMEOUT% (
-    call :log ERROR "Timeout esperando que el JS termine el job."
-    exit /b 1
-)
-timeout /t %POLL_SECONDS% /nobreak >nul
-goto WAIT_SCRIPT_STATUS
+:HEARTBEAT_ERROR
+call :LOG ERROR "No se pudo enviar heartbeat: %HEARTBEAT_STATUS%"
+goto :EOF
 
 
-REM ========================================================
-REM CERRAR BLUEZONE (siempre)
-REM Orden: BZMD.PRO -> BZMP.PRO -> bzsm.exe
-REM ========================================================
-
-:close_bluezone
-call :kill_bluezone
-call :verify_bluezone_closed
-if errorlevel 1 (
-    call :log ERROR "Uno o mas procesos BlueZone siguen activos despues del cierre."
-    exit /b 1
-)
-call :log SUCCESS "BlueZone cerrado completamente."
-call :wait_step
-exit /b 0
-
-
-:ensure_bluezone_closed
-call :verify_bluezone_closed
-if not errorlevel 1 (
-    call :log INFO "No hay procesos BlueZone activos."
-    exit /b 0
-)
-
-call :log INFO "Se detectaron procesos BlueZone. Cerrandolos."
-set /a ENSURE_TRY=0
-
-:ENSURE_RETRY
-call :kill_bluezone
-call :verify_bluezone_closed
-if not errorlevel 1 (
-    call :log SUCCESS "BlueZone quedo cerrado."
-    exit /b 0
-)
-
-set /a ENSURE_TRY+=1
-if !ENSURE_TRY! GEQ %CLOSE_RETRIES% (
-    call :log ERROR "No se pudo cerrar BlueZone despues de %CLOSE_RETRIES% intentos."
-    exit /b 1
-)
-call :log ERROR "BlueZone sigue activo. Reintento !ENSURE_TRY!/%CLOSE_RETRIES%."
-goto ENSURE_RETRY
-
-
-:kill_bluezone
-call :log INFO "Cerrando BZMD.PRO"
-call :kill_process "BZMD.PRO"
-call :wait_step
-call :log INFO "Cerrando BZMP.PRO"
-call :kill_process "BZMP.PRO"
-call :wait_step
-call :log INFO "Cerrando bzsm.exe"
-call :kill_process "bzsm.exe"
-call :wait_step
-exit /b 0
-
-
-:verify_bluezone_closed
-call :is_process_running "BZMD.PRO"
-if not errorlevel 1 (
-    call :log ERROR "Proceso BlueZone activo: BZMD.PRO"
-    exit /b 1
-)
-call :is_process_running "BZMP.PRO"
-if not errorlevel 1 (
-    call :log ERROR "Proceso BlueZone activo: BZMP.PRO"
-    exit /b 1
-)
-call :is_process_running "bzsm.exe"
-if not errorlevel 1 (
-    call :log ERROR "Proceso BlueZone activo: bzsm.exe"
-    exit /b 1
-)
-exit /b 0
-
-
-REM Detecta SOLO el proceso con ese ImageName exacto (no otros programas).
-:is_process_running
-set "CHECK_NAME=%~1"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "if (@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq '%CHECK_NAME%' }).Count -gt 0) { exit 0 } else { exit 1 }" >nul 2>&1
+:IS_PROCESS_RUNNING
+powershell -NoProfile -Command "if (Get-CimInstance Win32_Process -Filter \"Name='%~1'\" -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"
 exit /b %ERRORLEVEL%
 
 
-:kill_process
-set "KILL_NAME=%~1"
-taskkill /IM "%KILL_NAME%" /F >nul 2>&1
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq '%KILL_NAME%' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
-exit /b 0
+:START_BLUEZONE
+call :LOG INFO "Lanzando archivo bzlp (Session Manager)..."
+start "" "%BZLP_FILE%"
+set /a "CONTADOR_BZSM=0"
+
+:WAIT_BZSM
+call :IS_PROCESS_RUNNING "bzsm.exe"
+if not errorlevel 1 goto :BZSM_DETECTED
+set /a "CONTADOR_BZSM+=1"
+if !CONTADOR_BZSM! GEQ %TIMEOUT_STARTUP% goto :BZSM_TIMEOUT
+timeout /t 1 /nobreak >nul
+goto :WAIT_BZSM
+
+:BZSM_TIMEOUT
+call :LOG ERROR "Timeout esperando a que inicie Session Manager."
+exit /b 1
+
+:BZSM_DETECTED
+call :LOG INFO "Session Manager (bzsm.exe) detectado."
+call :LOG INFO "Iniciando terminal (BZMD.PRO)..."
+
+REM ============================================================
+REM 3. Detectar BZSM dinamicamente (nuevo)
+REM ============================================================
+
+echo Obteniendo ruta dinamica de BlueZone...
+
+for /f "delims=" %%F in ('
+    powershell -NoProfile -Command ^
+    "$p=Get-Process bzsm -ErrorAction SilentlyContinue | Select-Object -First 1; if($p){$p.Path}"
+') do set "BZSM_PATH=%%F"
+
+if not defined BZSM_PATH (
+    echo [ERROR] No se pudo obtener la ruta de bzsm.exe.
+    echo.
+    pause
+    exit /b 1
+)
+
+for %%A in ("%BZSM_PATH%") do set "BZDIR=%%~dpA"
+
+echo [OK] BZSM:
+echo      %BZSM_PATH%
+echo.
+
+echo [OK] Directorio:
+echo      %BZDIR%
+echo.
+
+REM ============================================================
+REM 4. Detectar BZMD.PRO
+REM ============================================================
+
+echo [4/5] Buscando BZMD.PRO...
+
+set "BZMD_PATH="
+
+for /f "delims=" %%F in ('
+    powershell -NoProfile -Command ^
+    "$f=Get-ChildItem $env:TEMP\BlueZone -Filter BZMD.PRO -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 1; if($f){$f.FullName}"
+') do set "BZMD_PATH=%%F"
+
+if not defined BZMD_PATH (
+    echo [ERROR] No se encontro BZMD.PRO.
+    echo.
+    pause
+    exit /b 1
+)
+
+for %%A in ("%BZMD_PATH%") do set "BZMD_DIR=%%~dpA"
+
+echo [OK] BZMD.PRO:
+echo      %BZMD_PATH%
+echo.
+
+echo [OK] Directorio de ejecucion:
+echo      %BZMD_DIR%
+echo.
+
+REM ============================================================
+REM 5. Ejecutar terminal
+REM ============================================================
+
+echo [5/5] Iniciando terminal BlueZone...
+echo.
+
+pushd "%BZMD_DIR%"
+
+start "" "%BZMD_PATH%" /f"INTL-mod2(A)-LAC-v1PTLS.zmd" /L"DWT0HB2E" /ez3270D /u0 /@ /s5
+
+popd
+
+timeout /t 3 /nobreak >nul
+
+REM ============================================================
+REM Verificacion
+REM ============================================================
+
+tasklist /FI "IMAGENAME eq BZMD.PRO" 2>nul | find /I "BZMD.PRO" >nul
+
+if errorlevel 1 (
+    echo.
+    echo [ERROR] BZMD.PRO no aparece ejecutandose.
+    echo.
+    pause
+    exit /b 1
+)
+REM 3. Detectar BZSM dinamicamente (nuevo fin)
+
+@REM  start "" /D "%RUTA_BZ_EXE%" "%RUTA_BZ_EXE%\BZMD.PRO" /f"%TERMINAL_ZMD%" /L"%TERMINAL_ID%" /ez3270D /u2 /@
+@REM  set /a "CONTADOR_BZMD=0"
+
+:WAIT_BZMD
+call :IS_PROCESS_RUNNING "BZMD.PRO"
+if not errorlevel 1 goto :BZMD_DETECTED
+set /a "CONTADOR_BZMD+=1"
+if !CONTADOR_BZMD! GEQ %TIMEOUT_STARTUP% goto :BZMD_TIMEOUT
+timeout /t 1 /nobreak >nul
+goto :WAIT_BZMD
+
+:BZMD_TIMEOUT
+call :LOG ERROR "Timeout esperando a que inicie la terminal BlueZone."
+exit /b 1
+
+:BZMD_DETECTED
+call :LOG INFO "Terminal BlueZone (BZMD.PRO) iniciada y lista."
+goto :EOF
 
 
-REM ========================================================
-REM NEST
-REM ========================================================
+:WAIT_FOR_JS
+call :HEARTBEAT "STARTING"
+set /a "TIME_WAITED=0"
+set /a "RESTARTS=0"
 
-:check_pending
-set "PENDING=ERROR"
-for /f "usebackq delims=" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $r=Invoke-RestMethod -Uri '%URL_PENDING%?workerId=%WORKER_ID%' -Method Get; if ($r.pending -eq $true) { '1' } elseif ($r.pending -eq $false) { '0' } else { 'ERROR' } } catch { 'ERROR' }"`) do (
-    set "PENDING=%%A"
+:WAIT_JS_LOOP
+set "JOB_STATUS=ERROR_API"
+for /f "delims=" %%A in ('powershell -NoProfile -Command "try { $r=Invoke-RestMethod -Uri '%URL_STATUS%?workerId=%WORKER_ID%'; if ($r.jobStatus) { $r.jobStatus } else { $r.status } } catch { 'ERROR_API' }"') do (
+    set "JOB_STATUS=%%A"
 )
-if /I "!PENDING!"=="1" (
-    call :log INFO "Nest confirma jobs pendientes."
-    exit /b 0
+call :LOG INFO "Estado consultado en Nest: %JOB_STATUS%"
+
+if /I "%JOB_STATUS%"=="ERROR_API" goto :JS_ERROR_API
+if /I "%JOB_STATUS%"=="COMPLETED" goto :JS_COMPLETED
+if /I "%JOB_STATUS%"=="ERROR" goto :JS_ERROR
+
+call :HEARTBEAT "ONLINE"
+set /a "TIME_WAITED+=%POLL_SECONDS%"
+if !TIME_WAITED! GEQ %JS_WAIT_TIMEOUT% goto :JS_TIMEOUT_CHECK
+timeout /t %POLL_SECONDS% /nobreak >nul
+goto :WAIT_JS_LOOP
+
+:JS_TIMEOUT_CHECK
+set /a "RESTARTS+=1"
+set /a "TIME_WAITED=0"
+call :LOG WARN "Temporizador JS agotado. Se reinicia contador: !RESTARTS!/%MAX_RESTARTS%"
+if !RESTARTS! GEQ %MAX_RESTARTS% goto :JS_FATAL_TIMEOUT
+timeout /t %POLL_SECONDS% /nobreak >nul
+goto :WAIT_JS_LOOP
+
+:JS_ERROR_API
+call :LOG ERROR "Error al consultar status en Nest."
+exit /b 1
+
+:JS_ERROR
+call :LOG ERROR "JS reporta fallo en el Job."
+exit /b 1
+
+:JS_FATAL_TIMEOUT
+call :LOG ERROR "Temporizador de JS reiniciado 3 veces. Abortando proceso."
+exit /b 1
+
+:JS_COMPLETED
+goto :EOF
+
+
+:CHECK_PENDING
+set "HAS_JOB=0"
+set "PENDING_ERROR=0"
+for /f "delims=" %%A in ('powershell -NoProfile -Command "try { $r=Invoke-RestMethod -Uri '%URL_PENDING%?workerId=%WORKER_ID%'; if ($r.pending -eq $true) { '1' } else { '0' } } catch { 'ERROR' }"') do (
+    set "RES=%%A"
 )
-if /I "!PENDING!"=="0" (
-    call :log INFO "Nest confirma que no hay jobs pendientes."
-    exit /b 0
-)
-call :log ERROR "Respuesta invalida de jobs/pending: !PENDING!"
-set "PENDING=ERROR"
+if "%RES%"=="ERROR" set "PENDING_ERROR=1"
+if "%RES%"=="1" set "HAS_JOB=1"
+goto :EOF
+
+
+:ENSURE_FILE
+set "FILE_PATH=%~1"
+set "FILE_URL=%~2"
+if not exist "%FILE_PATH%" goto :DOWNLOAD_FILE
+call :LOG INFO "Archivo verificado localmente: %FILE_PATH%"
+goto :EOF
+
+:DOWNLOAD_FILE
+call :LOG INFO "Descargando %FILE_PATH% desde Nest..."
+curl -f -s -L -o "%FILE_PATH%" "%FILE_URL%"
+if errorlevel 1 goto :DOWNLOAD_ERROR
+goto :EOF
+
+:DOWNLOAD_ERROR
+call :LOG ERROR "No se pudo descargar el archivo."
+if exist "%FILE_PATH%" del /Q "%FILE_PATH%" >nul 2>&1
 exit /b 1
 
 
-:heartbeat
-set "HEARTBEAT_STATUS=%~1"
-curl -s -S -X POST "%URL_HEARTBEAT%" -H "Content-Type: application/json" --data-binary "{\"workerId\":\"%WORKER_ID%\",\"status\":\"%HEARTBEAT_STATUS%\"}" >nul 2>&1
-if errorlevel 1 (
-    call :log ERROR "No se pudo enviar heartbeat: %HEARTBEAT_STATUS%"
-    exit /b 1
-)
-call :log INFO "Heartbeat enviado: %HEARTBEAT_STATUS%"
-exit /b 0
+:CLOSE_BLUEZONE
+taskkill /IM "BZMD.PRO" /F /T >nul 2>&1
+taskkill /IM "BZMP.PRO" /F /T >nul 2>&1
+taskkill /IM "bzsm.exe" /F /T >nul 2>&1
+timeout /t 1 /nobreak >nul
+goto :EOF
 
 
-:request_shutdown
-call :log INFO "Enviando aviso de apagado de instancia a Nest (pruebas: no se apaga el equipo)."
-curl -s -S -X POST "%URL_SHUTDOWN%" -H "Content-Type: application/json" --data-binary "{\"workerId\":\"%WORKER_ID%\",\"reason\":\"IDLE_TIMEOUT\"}" >nul 2>&1
-if errorlevel 1 (
-    call :log ERROR "Nest no recibio el aviso de apagado de instancia."
-    exit /b 1
-)
-if "%AWS_AUTO_SHUTDOWN%"=="1" (
-    call :log SUCCESS "Aviso de apagado enviado. AWS_AUTO_SHUTDOWN=1, el worker termina."
-) else (
-    call :log SUCCESS "Aviso de apagado enviado. AWS_AUTO_SHUTDOWN=0, no se apaga nada."
-)
-exit /b 0
+REM ========================================================
+REM FUNCION DE ERROR MAESTRA
+REM ========================================================
+:TRIGGER_ERROR
+call :LOG ERROR "Invocando funcion de error maestra..."
 
+REM Matar procesos directamente aqui para no usar subrutinas extra
+taskkill /IM "BZMD.PRO" /F /T >nul 2>&1
+taskkill /IM "BZMP.PRO" /F /T >nul 2>&1
+taskkill /IM "bzsm.exe" /F /T >nul 2>&1
+taskkill /IM "findstr.exe" /F /T >nul 2>&1
 
-:report_failure
-set "FAIL_MSG=%~1"
-set "FAIL_STEP=%~2"
-if "%FAIL_STEP%"=="" set "FAIL_STEP=desconocido"
-call :log ERROR "%FAIL_MSG%"
-call :log ERROR "Paso con error: %FAIL_STEP%"
-call :heartbeat "ERROR"
-curl -s -S -X POST "%URL_FAILURE%" -H "Content-Type: application/json" --data-binary "{\"workerId\":\"%WORKER_ID%\",\"message\":\"%FAIL_MSG%\",\"step\":\"%FAIL_STEP%\",\"metadata\":{\"host\":\"%COMPUTERNAME%\"}}" >nul 2>&1
-exit /b 0
+call :LOG INFO "Heartbeat enviado: ERROR"
+curl -s -S -X POST "%URL_HEARTBEAT%" -H "Content-Type: application/json" --data-binary "{\"workerId\":\"%WORKER_ID%\",\"status\":\"ERROR\"}" >nul 2>&1
 
+if "%TEST_VERSION%"=="1" goto :SKIP_SHUTDOWN_ERROR
 
-:fatal
-call :log ERROR "%~1"
-goto WORKER_FATAL
+call :LOG INFO "Enviando aviso a Nest para apagar la instancia (Error Fatal)..."
+curl -s -S -X POST "%URL_SHUTDOWN%" -H "Content-Type: application/json" --data-binary "{\"workerId\":\"%WORKER_ID%\",\"reason\":\"FATAL_ERROR\"}" >nul 2>&1
+goto :DO_EXIT_ERROR
 
+:SKIP_SHUTDOWN_ERROR
+call :LOG INFO "Version de prueba activa: NO se envia el aviso de apagado de instancia."
 
-:BLUEZONE_ERROR
-call :log ERROR "Error durante el procesamiento BlueZone. Cerrando BlueZone."
-call :heartbeat "ERROR"
-call :close_bluezone
-call :log ERROR "Worker detenido por error del JS. Tipo: procesamiento BlueZone."
-goto RELEASE_ERROR
-
-
-:WORKER_FATAL
-call :log ERROR "ERROR FATAL DEL WORKER. Cerrando BlueZone."
-call :heartbeat "ERROR"
-call :close_bluezone
-call :log ERROR "Worker detenido. No se reinicia el ciclo."
-goto RELEASE_ERROR
-
-
-:WORKER_END
-call :log SUCCESS "WORKER BLUEZONE FINALIZADO"
-endlocal
-exit /b 0
-
-
-:RELEASE_ERROR
-echo.
-echo ========================================================
-echo       WORKER FINALIZADO POR ERROR
-echo ========================================================
-echo.
-endlocal
-exit /b 1
-
-
-:wait_step
-echo [ESPERA] %STEP_WAIT% segundos...
-timeout /t %STEP_WAIT% /nobreak >nul
-exit /b 0
-
-
-:log
-set "LVL=%~1"
-set "MSG=%~2"
-if /I "%LVL%"=="WARN" set "LVL=INFO"
-echo [%LVL%] %MSG%
->>"%LOG_FILE%" echo [%LVL%] %MSG%
-curl -s -S -X POST "%URL_LOG%" -H "Content-Type: application/json" --data-binary "{\"source\":\"Lanzador_Bluezone.bat\",\"level\":\"%LVL%\",\"message\":\"%MSG%\",\"workerId\":\"%WORKER_ID%\",\"host\":\"%COMPUTERNAME%\"}" >nul 2>&1
-exit /b 0
+:DO_EXIT_ERROR
+call :LOG INFO "Terminando worker y BAT debido a un error."
+timeout /t 3 /nobreak >nul
+exit

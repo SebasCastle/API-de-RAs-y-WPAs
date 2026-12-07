@@ -1,4 +1,11 @@
-import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from "typeorm";
 
 /** Resultado persistente por reservacion. Reemplaza el Schema de Mongoose. */
 @Entity("wpas")
@@ -17,7 +24,7 @@ export class WPA {
   @Column({ type: "varchar", length: 32, default: "PENDING" })
   status!: string;
 
-  @Column({ type: "text", default: "" })
+  @Column({ type: "text" })
   message!: string;
 
   @Column({ type: "int", default: 0 })

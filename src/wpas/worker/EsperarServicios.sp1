@@ -1,0 +1,66 @@
+
+$ErrorActionPreference = "Stop"
+
+$mysqlHost = "127.0.0.1"
+$mysqlPort = 3306
+$apiUrl = "http://127.0.0.1:3000/api/sync/wpa/worker/status"
+
+$timeout = [TimeSpan]::FromMinutes(10)
+$start = Get-Date
+
+Write-Host "Esperando a MySQL y WPAS..."
+
+while (((Get-Date) - $start) -lt $timeout) {
+
+    # Comprobar MySQL
+    $mysqlReady = $false
+    $tcp = $null
+
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $result = $tcp.BeginConnect($mysqlHost, $mysqlPort, $null, $null)
+        $mysqlReady = $result.AsyncWaitHandle.WaitOne(3000)
+
+        if ($mysqlReady) {
+            $tcp.EndConnect($result)
+            $mysqlReady = $tcp.Connected
+        }
+    }
+    catch {
+        $mysqlReady = $false
+    }
+    finally {
+        if ($tcp) { $tcp.Close() }
+    }
+
+    # Comprobar que la API responde por HTTP
+    $apiReady = $false
+
+    try {
+        $response = Invoke-WebRequest `
+            -Uri $apiUrl `
+            -Method GET `
+            -UseBasicParsing `
+            -TimeoutSec 5
+
+        $apiReady = ($response.StatusCode -ge 200 -and $response.StatusCode -lt 500)
+    }
+    catch {
+        # Un error HTTP 4xx también confirma que el servidor respondió.
+        if ($_.Exception.Response) {
+            $status = [int]$_.Exception.Response.StatusCode
+            $apiReady = ($status -lt 500)
+        }
+    }
+
+    if ($mysqlReady -and $apiReady) {
+        Write-Host "MySQL y WPAS estan disponibles."
+        exit 0
+    }
+
+    Write-Host "MySQL: $mysqlReady | WPAS: $apiReady. Reintentando..."
+    Start-Sleep -Seconds 10
+}
+
+Write-Host "ERROR: Los servicios no estuvieron disponibles en 10 minutos."
+exit 1

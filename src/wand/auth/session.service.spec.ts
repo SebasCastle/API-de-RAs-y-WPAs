@@ -1,15 +1,22 @@
 import { AxiosHeaders } from "axios";
+import { ConfigService } from "@nestjs/config";
 import { SessionService } from "./session.service";
+
+/** ConfigService falso: evita depender del .env real. */
+const fakeConfig = {
+  get: (key: string) =>
+    key === "WAND_BASE_URL" ? "https://wand.test" : undefined,
+} as unknown as ConfigService;
 
 describe("SessionService", () => {
   it("reuses the same Axios instance", () => {
-    const session = new SessionService();
+    const session = new SessionService(fakeConfig);
 
     expect(session.getClient()).toBe(session.getClient());
   });
 
   it("stores only name=value and replaces cookies by name", () => {
-    const session = new SessionService();
+    const session = new SessionService(fakeConfig);
 
     session.updateCookies([
       "PD-S-SESSION-ID=first; Path=/; Secure; HttpOnly; SameSite=None",
@@ -27,7 +34,7 @@ describe("SessionService", () => {
   });
 
   it("removes cookies invalidated by the server", () => {
-    const session = new SessionService();
+    const session = new SessionService(fakeConfig);
 
     session.updateCookies("token=value; Path=/");
     session.updateCookies("token=; Max-Age=0; Path=/");
@@ -36,7 +43,7 @@ describe("SessionService", () => {
   });
 
   it("updates response cookies before the next request", async () => {
-    const session = new SessionService();
+    const session = new SessionService(fakeConfig);
     const client = session.getClient();
     let sentCookie: string | undefined;
 

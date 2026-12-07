@@ -42,6 +42,7 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 .env.local
+!.env.example
 
 # temp directory
 .temp
@@ -55,3 +56,14 @@ pids
 
 # Diagnostic reports (https://nodejs.org/api/report.html)
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Datos locales / binarios (no versionar)
+/mysql/
+/mysql_backup/
+/mongo/
+*.zip
+/logs/
+
+# Credenciales reales del worker (usar config.env.example como plantilla)
+src/wpas/worker/config.env
+src/wpas/worker/*.log

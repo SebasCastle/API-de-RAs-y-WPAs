@@ -101,3 +101,31 @@ Nest is an MIT-licensed open source project. It can grow thanks to the sponsors 
 ## License
 
 Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+
+## Estructura
+
+```text
+src/
+  common/logging/   logger a archivo + auditoria en BD (global)
+  wand/             login WAND, rotacion de password, consulta de RAs
+  wpas/             jobs WPA, worker BlueZone, activacion local/AWS
+  contratos/        jobs de contratos con webhook
+  config/           configuracion compartida (cors)
+database/           scripts SQL (crear audit_logs)
+docs/               documentacion (logging, mysql)
+```
+
+## Logging y auditoria
+
+Los modulos wand, wpas y contratos registran en `logs/*.log` y en la tabla `audit_logs`
+con retencion de 60 dias. Detalle, variables y consultas: [docs/logging.md](docs/logging.md).
+
+## Secretos y Git
+
+- `.env` y `src/wpas/worker/config.env` **no se versionan**. Usar `src/wpas/worker/config.env.example` como plantilla.
+- Tampoco se versionan `mysql/`, `mongo/`, `logs/` ni `*.zip`.
+- Nunca pegar credenciales en commits, issues o logs.
+
+## Tests
+
+`pnpm test` (jest). Los specs de `wand/auth` usan `ConfigService` y sesion simulados; no necesitan `.env`.

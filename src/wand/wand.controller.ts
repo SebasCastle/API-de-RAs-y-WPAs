@@ -1,6 +1,8 @@
 import { Controller, Delete, Get, Param, Post, Query } from "@nestjs/common";
 import { WandRentalService } from "./WandRental.service";
+import { Audited } from "../common/logging";
 
+@Audited("wand")
 @Controller("wand")
 export class WandController {
   constructor(private readonly wandService: WandRentalService) {}

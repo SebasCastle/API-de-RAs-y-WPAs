@@ -1,5 +1,5 @@
 /* eslint-disable prettier/prettier */
-/* eslint-disable @typescript-eslint/no-unsafe-return */
+ 
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 
@@ -24,7 +24,8 @@ export class SessionService {
       throw new Error(`WAND_ENDPOINT_INICIO no es una URL válida: ${JSON.stringify(wandBaseUrl)}`);
     }
 
-    this.wandBaseUrl = wandBaseUrl;
+    // Sin "/" final: getBaseUrl() se compara contra URL.origin en AuthService.
+    this.wandBaseUrl = wandBaseUrl.replace(/\/+$/, "");
 
     this.client = axios.create({
       baseURL: wandBaseUrl,
@@ -35,6 +36,7 @@ export class SessionService {
         Accept: "application/json, text/plain, */*",
       },
     });
+
 
     this.client.interceptors.request.use((config) => {
       const cookieHeader = this.getCookieHeader();

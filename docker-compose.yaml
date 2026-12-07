@@ -1,16 +1,57 @@
+
 services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wpas-api
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    volumes:
+      - ./logs:/app/logs
+    environment:
+      DB_HOST: db
+      DB_PORT: 3306
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - wpas-network
   db:
     image: mysql:8.4
-    restart: always
+    container_name: wpas-db
+    restart: unless-stopped
+
     ports:
-      - 3307:3306
+      - "3307:3306"
+
     environment:
-      MYSQL_DATABASE: sync_wand
-      MYSQL_USER: sync_wand
-      MYSQL_PASSWORD: sync_wand_local_password
-      MYSQL_ROOT_PASSWORD: root_local_password
+      MYSQL_DATABASE: ${DB_DATABASE}
+      MYSQL_USER: ${DB_USERNAME}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+
     volumes:
-      - ./mysql:/var/lib/mysql
+      - mysql-data:/var/lib/mysql
+
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+    networks:
+      - wpas-network
+
+volumes:
+  mysql-data:
+  
+networks:
+  wpas-network:
+    driver: bridge
 
   # Legacy MongoDB para recuperar datos locales si fuera necesario:
   # mongo:

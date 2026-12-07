@@ -1,4 +1,3 @@
-/* eslint-disable prettier/prettier */
 import {
   Body,
   Controller,
@@ -20,8 +19,10 @@ import { WorkerShutdownDto } from "./dto/worker-shutdown.dto";
 import { WorkerFailureDto } from "./dto/worker-failure.dto";
 import { WpasService } from "./wpas.service";
 import type { WpaSyncPayload } from "./interfaces/wpa-result.interface";
+import { Audited } from "../common/logging";
 import { WpaLogLevel } from "./entities/wpa-worker-log.entity";
 
+@Audited("wpas")
 @Controller("wpa")
 export class WpaController {
   constructor(private readonly wpaService: WpasService) {}
@@ -80,7 +81,7 @@ export class WpaController {
     return this.wpaService.solicitarApagado(input);
   }
 
-  /** BAT: error inesperado; marca el job y lo ve el cliente. */
+  /** BAT: error inesperado; marca el job */
   @Post("worker/failure")
   @HttpCode(200)
   registrarFallo(@Body() input: WorkerFailureDto) {

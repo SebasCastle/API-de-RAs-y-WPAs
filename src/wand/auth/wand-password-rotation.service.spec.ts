@@ -133,6 +133,7 @@ describe("WandPasswordRotationService", () => {
     const session = {
       clear: jest.fn(),
       getClient: jest.fn(() => client),
+      getBaseUrl: jest.fn(() => "https://wand.test"),
     } as unknown as SessionService;
     const authService = {
       login: jest.fn(),

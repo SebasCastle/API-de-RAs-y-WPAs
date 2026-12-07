@@ -9,6 +9,8 @@ import { ComparisonModule } from "./comparison/comparison.module";
 import { ConfigModule } from "@nestjs/config";
 import { WpasModule } from "./wpas/wpas.module";
 import { ConfigService } from "@nestjs/config";
+import { ContratosModule } from "./contratos/contratos.module";
+import { LoggingModule } from "./common/logging";
 
 @Module({
   imports: [
@@ -37,10 +39,12 @@ import { ConfigService } from "@nestjs/config";
       }),
     }),
 
+    LoggingModule,
     WandModule,
     FleetmasModule,
     ComparisonModule,
     WpasModule,
+    ContratosModule,
   ],
   controllers: [],
   providers: [],
